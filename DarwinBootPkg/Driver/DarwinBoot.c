@@ -72,11 +72,61 @@ STATIC
 EFI_STATUS
 ReadBootVideo (UINT64 Video[6])
 {
-  EFI_GRAPHICS_OUTPUT_PROTOCOL           *Gop;
-  EFI_STATUS                            Status;
+  EFI_GRAPHICS_OUTPUT_PROTOCOL  *Gop;
+  EFI_GRAPHICS_OUTPUT_PROTOCOL  *FallbackGop;
+  EFI_HANDLE                    *Handles;
+  UINTN                         HandleCount;
+  UINTN                         Index;
+  VOID                          *DevicePath;
+  EFI_STATUS                    Status;
 
   ZeroMem (Video, 6 * sizeof (*Video));
-  Status = gBS->HandleProtocol (gST->ConsoleOutHandle, &gEfiGraphicsOutputProtocolGuid, (VOID **)&Gop);
+
+  // Prefer a linear framebuffer GOP backed by a real DevicePath so firmware
+  // virtual/rotated ConOut splitters (which expose PixelBltOnly or a shadow
+  // surface) do not hide the hardware scanout framebuffer.
+  if (gST->ConsoleOutHandle != NULL) {
+    Gop = NULL;
+    if (!EFI_ERROR (gBS->HandleProtocol (gST->ConsoleOutHandle, &gEfiDevicePathProtocolGuid, &DevicePath)) &&
+        !EFI_ERROR (gBS->HandleProtocol (gST->ConsoleOutHandle, &gEfiGraphicsOutputProtocolGuid, (VOID **)&Gop)) &&
+        !EFI_ERROR (DarwinBootVideoFromGop (Gop, Video))) {
+      return EFI_SUCCESS;
+    }
+  }
+
+  FallbackGop = NULL;
+  Handles = NULL;
+  HandleCount = 0;
+  Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiGraphicsOutputProtocolGuid, NULL, &HandleCount, &Handles);
+  if (!EFI_ERROR (Status) && (Handles != NULL)) {
+    for (Index = 0; Index < HandleCount; Index++) {
+      Gop = NULL;
+      if (EFI_ERROR (gBS->HandleProtocol (Handles[Index], &gEfiGraphicsOutputProtocolGuid, (VOID **)&Gop))) {
+        continue;
+      }
+      if (EFI_ERROR (DarwinBootVideoFromGop (Gop, Video))) {
+        ZeroMem (Video, 6 * sizeof (*Video));
+        continue;
+      }
+      if (!EFI_ERROR (gBS->HandleProtocol (Handles[Index], &gEfiDevicePathProtocolGuid, &DevicePath))) {
+        FreePool (Handles);
+        return EFI_SUCCESS;
+      }
+      if (FallbackGop == NULL) {
+        FallbackGop = Gop;
+      }
+      ZeroMem (Video, 6 * sizeof (*Video));
+    }
+    FreePool (Handles);
+  }
+
+  if (FallbackGop != NULL) {
+    return DarwinBootVideoFromGop (FallbackGop, Video);
+  }
+
+  Status = (gST->ConsoleOutHandle != NULL)
+    ? gBS->HandleProtocol (gST->ConsoleOutHandle, &gEfiGraphicsOutputProtocolGuid, (VOID **)&Gop)
+    : EFI_NOT_FOUND;
   if (EFI_ERROR (Status)) {
     Status = gBS->LocateProtocol (&gEfiGraphicsOutputProtocolGuid, NULL, (VOID **)&Gop);
   }
