@@ -28,6 +28,7 @@ ASM_FUNC(DarwinFlush)
 // PA (0 for none), x5=its size in bytes. Supports both EL1 and EL2 entry
 // (dropping EL2 to EL1h with a clean non-trapping hypervisor configuration).
 ASM_FUNC(DarwinEnter)
+.Ldarwin_enter_start:
   msr daifset, #15
   mrs x6, ctr_el0
   ubfx x6, x6, #16, #4
@@ -82,6 +83,16 @@ ASM_FUNC(DarwinEnter)
   ic iallu
   dsb sy
   isb
+  // Ensure DarwinEnter's own instructions reach PoC before disabling caches/MMU.
+  adr x8, .Ldarwin_enter_start
+  adr x9, .Ldarwin_enter_end
+  bic x8, x8, x7
+6:
+  dc cvac, x8
+  add x8, x8, x6
+  cmp x8, x9
+  b.lo 6b
+  dsb sy
 
   // If entered at EL2 (for example after an EL2 bounce driver), configure a
   // clean non-trapping EL2 state and drop to EL1h before branching to XNU.
@@ -179,3 +190,4 @@ ASM_FUNC(DarwinEnter)
   dsb sy
   isb
   br x1
+.Ldarwin_enter_end:
